@@ -157,6 +157,20 @@ class DockerSyncHarnessContracts(unittest.TestCase):
         self.assertIn("mssql/server:2022-latest", task)
         self.assertIn("workspace/tests/sync-verification/task-status.json", settings)
 
+    def test_cloud_cleanup_rejects_replaced_images_and_reused_project_names(self):
+        task = (ROOT / ".cloud-ci/tasks/sync-verification.sh").read_text()
+        self.assertIn('uuid.uuid4().hex', task)
+        self.assertIn('COMPOSE_PROJECT_NAME="sql-sync-$attempt"', task)
+        self.assertIn('docker build --iidfile', task)
+        self.assertIn('docker image rm "$IMAGE_ID"', task)
+        self.assertNotIn("docker image prune", task)
+        self.assertNotIn("IMAGE_TAG", task)
+        cleanup = task.split("cleanup() {", 1)[1].split("trap cleanup", 1)[0]
+        self.assertIn('sync.ci.attempt', cleanup)
+        self.assertLess(cleanup.index("docker image inspect"), cleanup.index("docker image rm"))
+        self.assertLess(task.index('run_step "Release private SQL'), task.index("END_UTC="))
+        self.assertIn('127.0.0.1:${SQL_SYNC_TEST_PORT', (ROOT / "tests/docker-sync/compose.yaml").read_text())
+
     def test_local_sql_harness_resets_only_its_disposable_volume_before_start(self):
         runner = (ROOT / "tests/docker-sync/run_scenarios.py").read_text(
             encoding="utf-8"

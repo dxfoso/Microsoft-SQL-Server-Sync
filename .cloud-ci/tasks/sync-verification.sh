@@ -6,14 +6,17 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 TASK_ID="${CLOUD_CI_TASK_ID:-sync-verification}"
 TASK_ROOT="${CLOUD_CI_ARTIFACT_DIR:-$REPO_ROOT/workspace/tests/$TASK_ID}"
 RUN_ID="${CLOUD_CI_RUN_ID:-${GITHUB_RUN_ID:-$(date +%s)}}"
-SAFE_RUN_ID="$(printf '%s' "$RUN_ID" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.-' '-' | cut -c1-80)"
-IMAGE_TAG="mssql-sync-verification:${SAFE_RUN_ID:-local}"
+# Distinct attempts can have the same provider run ID, or identical sanitized
+# prefixes. Allocate a private project instead of resetting any old project.
+attempt="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+IMAGE_ID=""
+sql_active=0
 TRIGGER="${CLOUD_CI_EVENT_NAME:-${GITHUB_EVENT_NAME:-manual}}"
 PROFILE="${SYNC_VERIFICATION_PROFILE:-Standard}"
 START_UTC="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 START_EPOCH="$(date +%s)"
 SQL_PORT="${SQL_SYNC_TEST_PORT:-$((20000 + RANDOM % 20000))}"
-COMPOSE_PROJECT_NAME="sql-sync-${SAFE_RUN_ID:-local}"
+COMPOSE_PROJECT_NAME="sql-sync-$attempt"
 SQL_PASSWORD="${SQL_SYNC_TEST_PASSWORD:-SqlSync_Test_2026!}"
 SOAK_SECONDS="${SYNC_SOAK_SECONDS:-60}"
 FUZZ_ROUNDS="${SYNC_FUZZ_ROUNDS:-30}"
@@ -79,8 +82,11 @@ compose() {
 
 start_sql() {
   local image="$1"
-  compose down -v >/dev/null 2>&1 || true
-  SQL_SYNC_TEST_IMAGE="$image" compose up -d
+  if (( sql_active )); then
+    compose down -v || return 1
+  fi
+  sql_active=1
+  SQL_SYNC_TEST_IMAGE="$image" compose up -d || return 1
   local container_id
   container_id="$(compose ps -q sql)"
   if [[ -z "$container_id" ]]; then
@@ -110,7 +116,7 @@ run_in_test_image() {
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v "$REPO_ROOT:/workspace" \
     -w /workspace \
-    "$IMAGE_TAG" \
+    "$IMAGE_ID" \
     "$@"
 }
 
@@ -144,13 +150,35 @@ run_sql_suite() {
     --scale-rows "$SCALE_ROWS"
 }
 
+build_verifier() {
+  local receipt="$TASK_ROOT/verifier-$attempt.iid"
+  docker build --iidfile "$receipt" --label "sync.ci.attempt=$attempt" \
+    -f "$REPO_ROOT/.cloud-ci/Dockerfile.sync-tests" "$REPO_ROOT" || return 1
+  IMAGE_ID="$(cat "$receipt")" || return 1
+  [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$(docker image inspect -f '{{index .Config.Labels "sync.ci.attempt"}}' "$IMAGE_ID")" == "$attempt" ]]
+}
+
 cleanup() {
-  compose down -v >/dev/null 2>&1 || true
+  local failed=0
+  if (( sql_active )); then
+    compose down -v && sql_active=0 || failed=1
+  fi
+  if [[ -n "$IMAGE_ID" ]]; then
+    if [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]] &&
+       [[ "$(docker image inspect -f '{{index .Config.Labels "sync.ci.attempt"}}' "$IMAGE_ID")" == "$attempt" ]] &&
+       docker image rm "$IMAGE_ID"; then
+      IMAGE_ID=""
+    else
+      failed=1
+    fi
+  fi
+  return "$failed"
 }
 trap cleanup EXIT
 
 run_step "Build sync verification image" \
-  docker build -f "$REPO_ROOT/.cloud-ci/Dockerfile.sync-tests" -t "$IMAGE_TAG" "$REPO_ROOT" || true
+  build_verifier || true
 
 if (( EXIT_CODE == 0 )); then
   run_step "Start SQL Server 2022" start_sql mcr.microsoft.com/mssql/server:2022-latest || true
@@ -181,6 +209,7 @@ if (( EXIT_CODE == 0 )) && [[ "$PROFILE" == Matrix || "$PROFILE" == All ]]; then
   done
 fi
 
+run_step "Release private SQL project and verifier" cleanup || true
 END_UTC="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DURATION="$(($(date +%s) - START_EPOCH))"
 STATUS="$([[ "$EXIT_CODE" -eq 0 ]] && echo passed || echo failed)"
