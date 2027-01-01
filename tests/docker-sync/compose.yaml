@@ -1,7 +1,11 @@
 services:
   sql:
     image: "${SQL_SYNC_TEST_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}"
+    cpus: 2
+    mem_limit: 3g
+    memswap_limit: 3g
     environment:
+      MSSQL_MEMORY_LIMIT_MB: "2048"
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${SQL_SYNC_TEST_PASSWORD:-SqlSync_Test_2026!}"
       MSSQL_PID: Developer

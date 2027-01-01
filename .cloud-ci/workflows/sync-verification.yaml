@@ -1,4 +1,7 @@
 version: 1
+checkout:
+  submodules:
+    backend: https://github.com/dxfoso/tru.git
 name: Sync Verification
 "on":
   push:
