@@ -175,6 +175,39 @@ class DockerSyncHarnessContracts(unittest.TestCase):
         self.assertIn('== "$docker_identity"', task)
         self.assertNotIn("-e SQL_SYNC_TEST_PASSWORD=", task)
 
+    def test_verifier_connects_to_the_published_ipv4_loopback_port(self):
+        import re
+        import runpy
+        from unittest.mock import patch
+        import os
+
+        task = (ROOT / ".cloud-ci/tasks/sync-verification.sh").read_text()
+        compose = (ROOT / "tests/docker-sync/compose.yaml").read_text()
+        published = re.search(r'"([0-9.]+):\$\{SQL_SYNC_TEST_PORT:-(\d+)\}:1433"', compose)
+        self.assertIsNotNone(published)
+        host, port = published.groups()
+        self.assertEqual(host, "127.0.0.1")
+        self.assertIn(f'SQL_SYNC_TEST_SERVER="{host},$SQL_PORT"', task)
+        with patch.dict(os.environ, {"SQL_SYNC_TEST_PASSWORD": "probe-only"}), patch("shutil.which", return_value=None):
+            os.environ.pop("SQL_SYNC_TEST_SERVER", None)
+            harness = runpy.run_path(str(ROOT / "tests/docker-sync/run_scenarios.py"))
+        self.assertEqual(harness["SQL_SERVER"], f"{host},{port}")
+
+    def test_sql_failure_output_omits_the_test_password(self):
+        from unittest.mock import patch
+        import runpy
+        import os
+        import subprocess
+
+        secret = "fixture-secret"
+        with patch.dict(os.environ, {"SQL_SYNC_TEST_PASSWORD": secret}), patch("shutil.which", return_value=None):
+            harness = runpy.run_path(str(ROOT / "tests/docker-sync/run_scenarios.py"))
+        result = subprocess.CompletedProcess([], 1, "stdout " + secret, "stderr " + secret)
+        message = str(harness["command_failure"](["sqlcmd", "-P", secret], result))
+        self.assertNotIn(secret, message)
+        self.assertIn("sqlcmd", message)
+        self.assertEqual(message.count("[redacted]"), 3)
+
     def test_cloud_cleanup_rejects_replaced_images_and_reused_project_names(self):
         task = (ROOT / ".cloud-ci/tasks/sync-verification.sh").read_text()
         self.assertIn('uuid.uuid4().hex', task)

@@ -112,7 +112,7 @@ run_in_test_image() {
     -e GIT_CONFIG_KEY_0=safe.directory \
     -e GIT_CONFIG_VALUE_0=/sdks/flutter \
     -e PYTHONUTF8=1 \
-    -e SQL_SYNC_TEST_SERVER="localhost,$SQL_PORT" \
+    -e SQL_SYNC_TEST_SERVER="127.0.0.1,$SQL_PORT" \
     -e SQL_SYNC_TEST_USER=sa \
     -e SQL_SYNC_TEST_PASSWORD \
     -e SQL_SYNC_TEST_CONTAINER_ID="$container_id" \
