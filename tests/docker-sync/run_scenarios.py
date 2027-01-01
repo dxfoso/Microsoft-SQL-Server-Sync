@@ -19,7 +19,9 @@ ROOT = Path(__file__).resolve().parents[2]
 HARNESS_DIR = Path(__file__).resolve().parent
 AGENT_DIR = ROOT / "sync_windows_agent"
 PASSWORD = os.environ.get("SQL_SYNC_TEST_PASSWORD", "SqlSync_Test_2026!")
-SQL_SERVER = os.environ.get("SQL_SYNC_TEST_SERVER", "localhost,14333")
+# Compose publishes the test port on IPv4 loopback only. With ODBC 18 a
+# dual-stack localhost can keep trying ::1 until the login timeout expires.
+SQL_SERVER = os.environ.get("SQL_SYNC_TEST_SERVER", "127.0.0.1,14333")
 SQL_USER = os.environ.get("SQL_SYNC_TEST_USER", "sa")
 SQL_CONTAINER_ID = os.environ.get("SQL_SYNC_TEST_CONTAINER_ID", "").strip()
 DATABASES = ("SyncClient1", "SyncClient2", "SyncClient3")
@@ -168,6 +170,14 @@ def run_windows_bulk_stage_performance_regression():
     print(result.stdout.strip())
 
 
+def command_failure(command, result):
+    message = (
+        f"Command failed ({result.returncode}): {' '.join(map(str, command))}\n"
+        f"{result.stdout}\n{result.stderr}"
+    )
+    return RuntimeError(message.replace(PASSWORD, "[redacted]") if PASSWORD else message)
+
+
 def run(command, *, input_text=None, cwd=ROOT, check=True):
     result = subprocess.run(
         command,
@@ -178,10 +188,7 @@ def run(command, *, input_text=None, cwd=ROOT, check=True):
         capture_output=True,
     )
     if check and result.returncode:
-        raise RuntimeError(
-            f"Command failed ({result.returncode}): {' '.join(map(str, command))}\n"
-            f"{result.stdout}\n{result.stderr}"
-        )
+        raise command_failure(command, result)
     return result
 
 
@@ -191,10 +198,7 @@ def run_dart_harness(request_path):
     if result.returncode and not result.stdout.strip() and not result.stderr.strip():
         result = run(command, cwd=AGENT_DIR, check=False)
     if result.returncode:
-        raise RuntimeError(
-            f"Command failed ({result.returncode}): {' '.join(map(str, command))}\n"
-            f"{result.stdout}\n{result.stderr}"
-        )
+        raise command_failure(command, result)
     return result
 
 
@@ -662,10 +666,7 @@ def execute_generated_sql(generated, *, check=True):
         ):
             result = run(command, check=False)
         if check and result.returncode:
-            raise RuntimeError(
-                f"Command failed ({result.returncode}): {' '.join(map(str, command))}\n"
-                f"{result.stdout}\n{result.stderr}"
-            )
+            raise command_failure(command, result)
         return result
     finally:
         sql_path.unlink(missing_ok=True)
