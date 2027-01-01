@@ -157,6 +157,38 @@ class DockerSyncHarnessContracts(unittest.TestCase):
         self.assertIn("mssql/server:2022-latest", task)
         self.assertIn("workspace/tests/sync-verification/task-status.json", settings)
 
+    def test_every_cloud_trigger_materializes_the_locked_backend_before_build(self):
+        import configparser
+        config = configparser.ConfigParser()
+        config.read(ROOT / ".gitmodules", encoding="utf-8")
+        backend = config['submodule "backend"']
+        self.assertEqual(backend["path"], "backend")
+        for name in ("push", "sync-verification", "nightly"):
+            definition = (ROOT / f".cloud-ci/workflows/{name}.yaml").read_text()
+            self.assertIn(f"\ncheckout:\n  submodules:\n    backend: {backend['url']}\n", definition)
+        task = (ROOT / ".cloud-ci/tasks/sync-verification.sh").read_text()
+        self.assertIn('! -s "$REPO_ROOT/backend/Dockerfile"', task)
+        self.assertLess(task.index('run_step "Check pinned backend'), task.index('run_step "Build sync'))
+        self.assertIn("--tmpfs /tmp:rw,exec,nosuid,nodev,size=256m,mode=1777", task)
+        self.assertIn("--memory=3g --memory-swap=3g", task)
+        self.assertNotIn("$TASK_ROOT/docker-config", task)
+        self.assertIn('== "$docker_identity"', task)
+        self.assertNotIn("-e SQL_SYNC_TEST_PASSWORD=", task)
+
+    def test_cloud_cleanup_rejects_replaced_images_and_reused_project_names(self):
+        task = (ROOT / ".cloud-ci/tasks/sync-verification.sh").read_text()
+        self.assertIn('uuid.uuid4().hex', task)
+        self.assertIn('COMPOSE_PROJECT_NAME="sql-sync-$attempt"', task)
+        self.assertIn('docker build --iidfile', task)
+        self.assertIn('docker image rm "$IMAGE_ID"', task)
+        self.assertNotIn("docker image prune", task)
+        self.assertNotIn("IMAGE_TAG", task)
+        cleanup = task.split("cleanup() {", 1)[1].split("trap cleanup", 1)[0]
+        self.assertIn('sync.ci.attempt', cleanup)
+        self.assertLess(cleanup.index("docker image inspect"), cleanup.index("docker image rm"))
+        self.assertLess(task.index('run_step "Release private SQL'), task.index("END_UTC="))
+        self.assertIn('127.0.0.1:${SQL_SYNC_TEST_PORT', (ROOT / "tests/docker-sync/compose.yaml").read_text())
+
     def test_local_sql_harness_resets_only_its_disposable_volume_before_start(self):
         runner = (ROOT / "tests/docker-sync/run_scenarios.py").read_text(
             encoding="utf-8"
